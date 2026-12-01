@@ -14,7 +14,7 @@ function normaliseAnswer(value) {
 
 function supportedFile(file) {
   const type = String(file.type || '').toLowerCase()
-  return type === 'application/pdf' || type.startsWith('text/') || /\.(pdf|txt|md|csv)$/i.test(file.name || '')
+  return type.startsWith('text/') || /\.(txt|md|csv)$/i.test(file.name || '')
 }
 
 export default function Quizzes({ userId, studySets = [] }) {
@@ -139,15 +139,16 @@ export default function Quizzes({ userId, studySets = [] }) {
       selectedFileIds.length,
     )
     if (!hasSetText && !pastedText.trim()) {
-      setError('There is no selected material to generate questions from. Add notes, flashcards, a PDF/text file, or paste material.')
+      setError('There is no supported selected material. Add notes, flashcards, a TXT/MD/CSV file, or paste material.')
       return
     }
 
     setGenerating(true)
     setError('')
     try {
-      const { data, error: functionError } = await supabase.functions.invoke('generate-quiz', {
+      const { data, error: functionError } = await supabase.functions.invoke('study-ai', {
         body: {
+          action: 'quiz',
           title: title.trim(),
           studySetId: studySetId || null,
           includeNotes,

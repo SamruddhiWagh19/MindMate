@@ -725,61 +725,36 @@ function App() {
     setTutorPrompt('')
     setTutorLoading(true)
 
-    const apiUrl = import.meta.env.VITE_AI_API_URL
-
-    if (!apiUrl) {
-      setTutorMessages(current => [
-        ...current,
-        {
-          role: 'assistant',
-          content:
-            'Your AI Tutor interface is ready! The secure AI backend has not been connected yet. Once it is configured, I will be able to process your selected material and teach it in the style you choose.',
-        },
-      ])
-      setTutorLoading(false)
-      return
-    }
-
     try {
-      const response = await fetch(apiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const { data, error } = await supabase.functions.invoke('study-ai', {
+        body: {
+          action: 'tutor',
           message: prompt,
           mode: tutorMode,
-          conversation,
-          material: tutorStudySet
-            ? {
-                name: tutorStudySet.name,
-                description: tutorStudySet.description,
-                notes: tutorStudySet.notes || '',
-                resources: tutorStudySet.resources || [],
-              }
-            : null,
-          files: [],
-        }),
+          studySetId: tutorStudySet?.id || null,
+          conversation: conversation.slice(-12),
+        },
       })
 
-      if (!response.ok) {
-        throw new Error(`AI service returned ${response.status}`)
-      }
+      if (error) throw error
+      if (data?.error) throw new Error(data.error)
 
-      const data = await response.json()
-      const answer = data.answer || data.response || data.message
-
-      if (!answer) throw new Error('No answer received.')
+      const answer = data?.answer || data?.response
+      if (!answer) throw new Error('The AI Tutor returned an empty response.')
 
       setTutorMessages(current => [
         ...current,
         { role: 'assistant', content: answer },
       ])
     } catch (error) {
-      console.error(error)
+      console.error('AI Tutor request failed:', error)
       setTutorMessages(current => [
         ...current,
         {
           role: 'assistant',
-          content: 'I could not reach the AI service. Please check the backend connection and try again.',
+          content: error?.message
+            ? `I couldn't complete that request: ${error.message}`
+            : 'I could not reach the AI Tutor. Please check that its Edge Function is deployed and configured.',
         },
       ])
     } finally {

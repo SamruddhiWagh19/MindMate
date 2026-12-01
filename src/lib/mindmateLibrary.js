@@ -146,6 +146,12 @@ export async function createStudySet(
 
 // DELETE A BASIC LIBRARY ITEM
 export async function deleteLibraryItem(table, id, userId) {
+  const allowedTables = ['subjects', 'chapters', 'study_sets']
+
+  if (!allowedTables.includes(table)) {
+    throw new Error('Invalid library table.')
+  }
+
   check(
     await supabase
       .from(table)
@@ -420,4 +426,141 @@ export async function deleteSubjectCloud(userId, subject) {
       .eq('id', subject.id)
       .eq('user_id', userId)
   )
+}
+
+// SEARCH THE ALREADY-LOADED LIBRARY
+export function searchLibrary(subjects = [], query = '') {
+  const term = String(query || '').trim().toLocaleLowerCase()
+  const results = []
+
+  for (const subject of subjects) {
+    for (const chapter of subject.chapters || []) {
+      for (const set of chapter.sets || []) {
+        const record = {
+          ...set,
+          subjectId: subject.id,
+          subjectName: subject.name,
+          chapterId: chapter.id,
+          chapterName: chapter.name,
+        }
+
+        const searchable = [
+          subject.name,
+          chapter.name,
+          set.name,
+          set.description,
+          set.notes,
+          ...(set.resources || []).flatMap(item => [
+            item.name,
+            item.url,
+          ]),
+          ...(set.flashcards || []).flatMap(item => [
+            item.question,
+            item.answer,
+          ]),
+          ...(set.files || []).map(item => item.name),
+        ]
+          .join(' ')
+          .toLocaleLowerCase()
+
+        if (!term || searchable.includes(term)) {
+          results.push(record)
+        }
+      }
+    }
+  }
+
+  return results
+}
+
+// CREATE A SHORT-LIVED SIGNED URL FOR A PRIVATE FILE
+export async function getStudyFilePreview(
+  storagePath,
+  expiresIn = 300
+) {
+  if (!storagePath) {
+    throw new Error('This file has no storage path.')
+  }
+
+  const result = await supabase.storage
+    .from('study-materials')
+    .createSignedUrl(
+      storagePath,
+      Math.min(
+        Math.max(Number(expiresIn) || 300, 60),
+        3600
+      )
+    )
+
+  check(result)
+  return result.data.signedUrl
+}
+
+// FETCH STUDY MATERIAL FOR AI FEATURES
+export async function getStudySetMaterials(userId, studySetId) {
+  const [
+    setResult,
+    notesResult,
+    cardsResult,
+    filesResult,
+    resourcesResult,
+  ] = await Promise.all([
+    supabase
+      .from('study_sets')
+      .select('id, name, description')
+      .eq('id', studySetId)
+      .eq('user_id', userId)
+      .maybeSingle(),
+
+    supabase
+      .from('study_set_notes')
+      .select('content')
+      .eq('study_set_id', studySetId)
+      .eq('user_id', userId)
+      .maybeSingle(),
+
+    supabase
+      .from('flashcards')
+      .select('id, question, answer')
+      .eq('study_set_id', studySetId)
+      .eq('user_id', userId),
+
+    supabase
+      .from('study_set_files')
+      .select('id, name, type, size, storage_path')
+      .eq('study_set_id', studySetId)
+      .eq('user_id', userId),
+
+    supabase
+      .from('study_set_resources')
+      .select('id, title, url')
+      .eq('study_set_id', studySetId)
+      .eq('user_id', userId),
+  ])
+
+  const set = check(setResult)
+
+  if (!set) {
+    throw new Error('Study set not found.')
+  }
+
+  return {
+    ...set,
+    notes: check(notesResult)?.content || '',
+    flashcards: check(cardsResult) || [],
+
+    files: (check(filesResult) || []).map(file => ({
+      id: file.id,
+      name: file.name,
+      type: file.type,
+      size: Number(file.size || 0),
+      storagePath: file.storage_path,
+    })),
+
+    resources: (check(resourcesResult) || []).map(resource => ({
+      id: resource.id,
+      name: resource.title,
+      url: resource.url,
+    })),
+  }
 }
