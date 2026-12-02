@@ -229,6 +229,107 @@ function App() {
   const studentInitial = studentName.charAt(0).toUpperCase()
   const userId = session?.user?.id
 
+  // Personal appearance and profile preferences are scoped to the signed-in student.
+  const [selectedTheme, setSelectedTheme] = useState('icy')
+  const [themeReadyUser, setThemeReadyUser] = useState(null)
+  const [preferencesReadyUser, setPreferencesReadyUser] = useState(null)
+  const [profilePhoto, setProfilePhoto] = useState('')
+  const [profileName, setProfileName] = useState(studentName)
+  const [profileSaving, setProfileSaving] = useState(false)
+  const [profileMessage, setProfileMessage] = useState('')
+  const [preferences, setPreferences] = useState({ sound: true, reminders: true, compact: false })
+  const profilePhotoKey = `mindmate-profile-photo-${userId || 'guest'}`
+  const themeKey = `mindmate-theme-${userId || 'guest'}`
+  const preferencesKey = `mindmate-preferences-${userId || 'guest'}`
+
+  useEffect(() => {
+    setProfileName(studentName)
+    try {
+      setProfilePhoto(localStorage.getItem(profilePhotoKey) || '')
+      setSelectedTheme(localStorage.getItem(themeKey) || 'icy')
+      setThemeReadyUser(userId || 'guest')
+      const savedPreferences = JSON.parse(localStorage.getItem(preferencesKey) || '{}')
+      setPreferences(current => ({ ...current, ...savedPreferences }))
+      setPreferencesReadyUser(userId || 'guest')
+    } catch (error) {
+      console.warn('Could not load saved profile preferences:', error)
+    }
+  }, [userId])
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = selectedTheme
+    if (themeReadyUser === (userId || 'guest')) localStorage.setItem(themeKey, selectedTheme)
+  }, [selectedTheme, themeKey, themeReadyUser, userId])
+
+  useEffect(() => {
+    if (preferencesReadyUser === (userId || 'guest')) localStorage.setItem(preferencesKey, JSON.stringify(preferences))
+  }, [preferences, preferencesKey, preferencesReadyUser, userId])
+
+  function handleProfilePhoto(event) {
+    const file = event.target.files?.[0]
+    if (!file) return
+    if (!file.type.startsWith('image/')) {
+      setProfileMessage('Please choose an image file.')
+      return
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setProfileMessage('Choose an image smaller than 8 MB.')
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      const image = new Image()
+      image.onload = () => {
+        const canvas = document.createElement('canvas')
+        const size = 320
+        canvas.width = size
+        canvas.height = size
+        const context = canvas.getContext('2d')
+        const scale = Math.max(size / image.width, size / image.height)
+        const width = image.width * scale
+        const height = image.height * scale
+        context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height)
+        const compressed = canvas.toDataURL('image/jpeg', 0.82)
+        try {
+          localStorage.setItem(profilePhotoKey, compressed)
+          setProfilePhoto(compressed)
+          setProfileMessage('Profile picture updated on this device.')
+        } catch {
+          setProfileMessage('This image could not be saved. Try a smaller picture.')
+        }
+      }
+      image.src = String(reader.result)
+    }
+    reader.readAsDataURL(file)
+    event.target.value = ''
+  }
+
+  async function saveProfileName() {
+    const nextName = profileName.trim()
+    if (!nextName) {
+      setProfileMessage('Please enter a name first.')
+      return
+    }
+    setProfileSaving(true)
+    setProfileMessage('')
+    const { data, error } = await supabase.auth.updateUser({ data: { full_name: nextName } })
+    setProfileSaving(false)
+    if (error) {
+      setProfileMessage(error.message || 'Your name could not be updated.')
+      return
+    }
+    if (data?.user) setSession(current => current ? { ...current, user: data.user } : current)
+    setProfileMessage('Your display name has been updated.')
+  }
+
+  function removeProfilePhoto() {
+    localStorage.removeItem(profilePhotoKey)
+    setProfilePhoto('')
+    setProfileMessage('Profile picture removed.')
+  }
+
+
+
   // Main application state
   const [activePage, setActivePage] = useState('Dashboard')
   const [todayKey, setTodayKey] = useState(() => getLocalDateKey())
@@ -409,6 +510,16 @@ function App() {
   const [tutorPrompt, setTutorPrompt] = useState('')
   const [tutorMessages, setTutorMessages] = useState([])
   const [tutorLoading, setTutorLoading] = useState(false)
+  const [tutorLessonCount, setTutorLessonCount] = useState(0)
+  const tutorLessonsKey = `mindmate-tutor-lessons-${userId || 'guest'}`
+  useEffect(() => {
+    const cloudCount = Number(session?.user?.user_metadata?.mindmate_tutor_lessons) || 0
+    let localCount = 0
+    try { localCount = Number(localStorage.getItem(tutorLessonsKey)) || 0 } catch {}
+    const count = Math.max(cloudCount, localCount)
+    setTutorLessonCount(count)
+    try { localStorage.setItem(tutorLessonsKey, String(count)) } catch {}
+  }, [userId])
 
   const selectedSubject = subjects.find(
     subject => subject.id === selectedSubjectId
@@ -434,6 +545,38 @@ function App() {
     ),
     [subjects]
   )
+
+  const achievementDefinitions = [
+    { key: 'quizzes', title: 'Quiz Explorer', description: 'Complete quizzes', milestones: [10, 25, 50, 100], count: progressAttempts.length },
+    { key: 'sets', title: 'Library Builder', description: 'Create study sets', milestones: [10, 25, 50, 100], count: allStudySets.length },
+    { key: 'tutor', title: 'Curious Mind', description: 'Start separate AI Tutor lessons', milestones: [10, 25, 50, 100], count: tutorLessonCount },
+    { key: 'sessions', title: 'Focus Champion', description: 'Save study sessions', milestones: [10, 25, 50, 100], count: progressSessions.length },
+    { key: 'hours', title: 'Time Investor', description: 'Save focus time (hours)', milestones: [1, 10, 25, 50, 100], count: Math.floor(progressSessions.reduce((sum, item) => sum + (Number(item.durationSeconds) || 0), 0) / 3600) },
+  ]
+  const [unlockedAchievements, setUnlockedAchievements] = useState([])
+  const [achievementPopup, setAchievementPopup] = useState(null)
+  const achievementsKey = `mindmate-achievements-${userId || 'guest'}`
+  useEffect(() => {
+    let localSaved = []
+    try { localSaved = JSON.parse(localStorage.getItem(achievementsKey) || '[]') } catch { localSaved = [] }
+    const cloudSaved = Array.isArray(session?.user?.user_metadata?.mindmate_achievements)
+      ? session.user.user_metadata.mindmate_achievements : []
+    const saved = [...new Set([...localSaved, ...cloudSaved])]
+    const newlyUnlocked = achievementDefinitions.flatMap(item => item.milestones
+      .filter(milestone => item.count >= milestone)
+      .map(milestone => ({ key: `${item.key}-${milestone}`, item, milestone })))
+    const freshUnlocks = newlyUnlocked.filter(entry => !saved.includes(entry.key))
+    const combined = [...new Set([...saved, ...newlyUnlocked.map(entry => entry.key)])]
+    setUnlockedAchievements(combined)
+    try { localStorage.setItem(achievementsKey, JSON.stringify(combined)) } catch {}
+    if (userId && JSON.stringify(combined) !== JSON.stringify(cloudSaved)) {
+      supabase.auth.updateUser({ data: { mindmate_achievements: combined } })
+    }
+    if (freshUnlocks.length) {
+      const first = freshUnlocks[0]
+      setAchievementPopup({ title: first.item.title, description: first.item.description, milestone: first.milestone })
+    }
+  }, [achievementsKey, progressAttempts.length, allStudySets.length, progressSessions.length, tutorLessonCount, userId])
 
   const tutorStudySet = allStudySets.find(
     set => String(set.id) === String(tutorSetId)
@@ -889,6 +1032,12 @@ function App() {
     const prompt = tutorPrompt.trim()
     if (!prompt || tutorLoading) return
 
+    if (tutorMessages.length === 0) {
+      const nextLessonCount = tutorLessonCount + 1
+      setTutorLessonCount(nextLessonCount)
+      try { localStorage.setItem(tutorLessonsKey, String(nextLessonCount)) } catch {}
+      if (userId) supabase.auth.updateUser({ data: { mindmate_tutor_lessons: nextLessonCount } })
+    }
     const userMessage = { role: 'user', content: prompt }
     const conversation = [...tutorMessages, userMessage]
 
@@ -1712,6 +1861,7 @@ Add definitions, examples, explanations and important points."
   // Main application
   return (
     <div className="app-shell">
+      {achievementPopup && <div className="achievement-toast" role="dialog" aria-label="Achievement unlocked"><div className="achievement-toast-card"><button className="achievement-toast-close" onClick={() => setAchievementPopup(null)} aria-label="Close achievement">×</button><div className="achievement-toast-photo">{profilePhoto ? <img src={profilePhoto} alt="" /> : studentInitial}</div><p className="eyebrow">ACHIEVEMENT UNLOCKED</p><h2>{achievementPopup.title}</h2><p>{achievementPopup.description}</p><strong>{achievementPopup.milestone}{achievementPopup.title === 'Time Investor' ? ' hour' : ' milestones'} reached!</strong><span>{studentName}</span></div></div>}
       <aside className="sidebar">
         <div className="brand">
           <img
@@ -1756,7 +1906,7 @@ Add definitions, examples, explanations and important points."
           </button>
 
           <div className="profile">
-            <div className="profile-avatar">{studentInitial}</div>
+            <div className="profile-avatar">{profilePhoto ? <img src={profilePhoto} alt="Profile" /> : studentInitial}</div>
             <div className="profile-details">
               <strong>{studentName}</strong>
               <span>Personal account</span>
@@ -1781,7 +1931,7 @@ Add definitions, examples, explanations and important points."
           </div>
           <div className="topbar-actions">
             <button className="icon-button" aria-label="Notifications">♧</button>
-            <div className="top-avatar">{studentInitial}</div>
+            <div className="top-avatar">{profilePhoto ? <img src={profilePhoto} alt="Profile" /> : studentInitial}</div>
           </div>
         </header>
 
@@ -1962,6 +2112,64 @@ Add definitions, examples, explanations and important points."
               </div>
               {progressLoading && <p className="progress-loading">Refreshing quiz history…</p>}
               <p className="progress-note">Focus history is read from this browser's saved sessions. Quiz history is loaded from your MindMate account.</p>
+            </section>
+          ) : activePage === 'Settings' ? (
+            <section className="settings-page">
+              <div className="settings-heading">
+                <p className="eyebrow">MAKE MINDMATE YOURS</p>
+                <h1>Settings</h1>
+                <p className="welcome-subtitle">Your profile, appearance and study preferences.</p>
+              </div>
+
+              <section className="panel settings-panel">
+                <div className="settings-section-heading"><div><h2>Student profile</h2><p>Your name and picture appear around your learning space.</p></div><span className="settings-section-icon">◉</span></div>
+                <div className="settings-profile-layout">
+                  <div className="settings-photo-wrap">{profilePhoto ? <img className="settings-profile-photo" src={profilePhoto} alt="Your profile" /> : <div className="settings-profile-placeholder">{studentInitial}</div>}</div>
+                  <div className="settings-profile-controls">
+                    <label className="settings-field-label" htmlFor="mindmate-profile-name">Display name</label>
+                    <input id="mindmate-profile-name" className="settings-input" value={profileName} maxLength={60} onChange={event => setProfileName(event.target.value)} />
+                    <div className="settings-inline-actions"><button className="primary-button" onClick={saveProfileName} disabled={profileSaving}>{profileSaving ? 'Saving…' : 'Save name'}</button><label className="secondary-button settings-upload-button">Upload picture<input type="file" accept="image/*" onChange={handleProfilePhoto} /></label>{profilePhoto && <button className="text-action" onClick={removeProfilePhoto}>Remove picture</button>}</div>
+                    <p className="settings-muted">Account email: {session?.user?.email || 'Not available'}</p>
+                    <p className="settings-muted">Profile pictures are saved in this browser only; they do not sync to other devices yet.</p>
+                    {profileMessage && <p className="settings-feedback" role="status">{profileMessage}</p>}
+                  </div>
+                </div>
+              </section>
+
+              <section className="panel settings-panel">
+                <div className="settings-section-heading"><div><h2>Appearance</h2><p>Choose a colour theme for your workspace. Your MindMate logo stays the same.</p></div><span className="settings-section-icon">✦</span></div>
+                <div className="theme-options">
+                  {[
+                    { id: 'icy', name: 'Icy Blue', dark: '#0D1317', light: '#0B0F12', accent: '#BFEFFF' },
+                    { id: 'pink', name: 'Pink', dark: '#351824', light: '#542438', accent: '#E99AB8' },
+                    { id: 'purple', name: 'Purple', dark: '#241B38', light: '#382650', accent: '#B99AE8' },
+                    { id: 'green', name: 'Green', dark: '#142B24', light: '#1C4033', accent: '#91D5B0' },
+                    { id: 'burgundy', name: 'Burgundy', dark: '#722232', light: '#873447', accent: '#E6A0AD' },
+                  ].map(theme => <button key={theme.id} className={`theme-choice ${selectedTheme === theme.id ? 'selected' : ''}`} onClick={() => setSelectedTheme(theme.id)} aria-pressed={selectedTheme === theme.id}><span className="theme-swatch"><i style={{ background: theme.dark }} /><i style={{ background: theme.light }} /><i style={{ background: theme.accent }} /></span><strong>{theme.name}</strong><small>{selectedTheme === theme.id ? 'Selected' : 'Select theme'}</small></button>)}
+                </div>
+              </section>
+
+              <section className="panel settings-panel">
+                <div className="settings-section-heading"><div><h2>Study preferences</h2><p>Control a few small parts of your study experience.</p></div><span className="settings-section-icon">⚙</span></div>
+                <div className="settings-preference-list">
+                  <label className="settings-preference"><span><strong>Sound effects</strong><small>Allow interface and study sounds where supported.</small></span><input type="checkbox" checked={preferences.sound} onChange={event => setPreferences(current => ({ ...current, sound: event.target.checked }))} /></label>
+                  <label className="settings-preference"><span><strong>Study reminders</strong><small>Keep study reminder preference enabled.</small></span><input type="checkbox" checked={preferences.reminders} onChange={event => setPreferences(current => ({ ...current, reminders: event.target.checked }))} /></label>
+                  <label className="settings-preference"><span><strong>Compact layout</strong><small>Use a tighter spacing preference where supported.</small></span><input type="checkbox" checked={preferences.compact} onChange={event => setPreferences(current => ({ ...current, compact: event.target.checked }))} /></label>
+                </div>
+              </section>
+
+              <section className="panel settings-panel">
+                <div className="settings-section-heading"><div><h2>Achievements</h2><p>Milestones for your learning progress. Unlocked milestones are saved to your MindMate account.</p></div><span className="settings-section-icon">🏆</span></div>
+                <div className="settings-achievement-grid">
+                  {achievementDefinitions.map(item => <article className="settings-achievement" key={item.key}><div className="settings-achievement-top"><strong>{item.title}</strong><span>{item.tracking ? 'Tracking soon' : `${item.count} / ${item.milestones[item.milestones.length - 1]}`}</span></div><p>{item.description}</p><div className="settings-milestones">{item.milestones.map(milestone => <span key={milestone} className={unlockedAchievements.includes(`${item.key}-${milestone}`) ? 'unlocked' : ''}>{milestone}{item.key === 'hours' ? 'h' : ''}</span>)}</div></article>)}
+                </div>
+                <p className="settings-muted settings-achievement-note">Saved focus-session totals are based on this browser's session history; unlocked milestones are also stored in your MindMate account so they remain unlocked when you sign in elsewhere.</p>
+              </section>
+
+              <section className="panel settings-panel settings-account-panel">
+                <div><h2>Account & security</h2><p>Signed in as <strong>{session?.user?.email || 'your MindMate account'}</strong></p></div>
+                <button className="secondary-button" onClick={handleSignOut} disabled={signingOut}>{signingOut ? 'Signing out…' : 'Sign out of MindMate'}</button>
+              </section>
             </section>
           ) : activePage === 'My Notes' ? (
             <Notes subjects={subjects} onSaveNotes={saveNotesFromNotesPage} onOpenStudySet={openStudySetFromNotes} />
