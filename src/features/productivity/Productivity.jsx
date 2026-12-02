@@ -364,8 +364,8 @@ export default function Productivity({ userId, initialView = 'planner' }) {
         .mmprod button{cursor:pointer}
         .mmprod-tab,.mmprod-btn,.mmprod-iconbtn{border:1px solid rgba(155,220,245,.16);background:rgba(255,255,255,.035);color:inherit;border-radius:12px;padding:10px 14px}
         .mmprod-tab.active,.mmprod-btn.primary{background:linear-gradient(135deg,#bfefff,#70c9ec);color:#071219;border-color:transparent;font-weight:700}
-        .mmprod-grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(270px,.8fr);gap:18px}
-        .mmprod-card{background:rgba(255,255,255,.035);border:1px solid rgba(160,220,245,.12);border-radius:18px;padding:20px;min-width:0}
+        .mmprod-grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(300px,.9fr);gap:20px;align-items:start}
+        .mmprod-card{background:rgba(255,255,255,.035);border:1px solid rgba(160,220,245,.12);border-radius:18px;padding:24px;min-width:0}
         .mmprod-card h3{margin:0 0 5px;font-size:17px}
         .mmprod-muted{color:var(--text-muted,#91a3ad);font-size:13px}
         .mmprod-monthbar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:18px 0}
@@ -376,21 +376,34 @@ export default function Productivity({ userId, initialView = 'planner' }) {
         .mmprod-day.outside{opacity:.35}.mmprod-day.today{border-color:#8bdcf8}.mmprod-day.selected{background:rgba(112,201,236,.15);border-color:#8bdcf8}
         .mmprod-daynum{font-size:13px}.mmprod-dots{display:flex;gap:4px;flex-wrap:wrap}.mmprod-dot{width:6px;height:6px;border-radius:50%;background:#8bdcf8}
         .mmprod-list{display:grid;gap:9px;margin-top:15px}
-        .mmprod-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 12px;border:1px solid rgba(160,220,245,.1);border-radius:12px;background:rgba(0,0,0,.12)}
-        .mmprod-row small{display:block;color:var(--text-muted,#91a3ad);margin-top:3px}
-        .mmprod-form{display:grid;gap:9px;margin-top:14px}
-        .mmprod-form input,.mmprod-form select{width:100%;min-width:0;background:rgba(0,0,0,.2);border:1px solid rgba(160,220,245,.17);border-radius:10px;padding:11px 12px;color:inherit;outline:none}
+        .mmprod-row{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:13px 14px;border:1px solid rgba(160,220,245,.1);border-radius:12px;background:rgba(0,0,0,.12);min-width:0}
+        .mmprod-row > div{min-width:0;flex:1}
+        .mmprod-row > span,.mmprod-row > strong{flex:0 0 auto;text-align:right}
+        .mmprod-row strong{max-width:58%;overflow-wrap:anywhere;line-height:1.4}
+        .mmprod-row small{display:block;color:var(--text-muted,#91a3ad);margin-top:5px;line-height:1.45}
+        .mmprod-form{display:grid;gap:10px;margin:18px 0 20px}
+        .mmprod-form label{display:grid;gap:9px;line-height:1.45}
+        .mmprod-form input,.mmprod-form select{width:100%;min-width:0;background:rgba(0,0,0,.2);border:1px solid rgba(160,220,245,.17);border-radius:10px;padding:13px 14px;color:inherit;outline:none;min-height:48px}
         .mmprod-form input:focus,.mmprod-form select:focus{border-color:#8bdcf8}
         .mmprod-formline{display:grid;grid-template-columns:1fr auto;gap:8px}
         .mmprod-empty{color:var(--text-muted,#91a3ad);font-size:13px;padding:15px 0}
         .mmprod-check{display:flex;align-items:center;gap:9px;min-width:0}.mmprod-check input{accent-color:#8bdcf8}
         .mmprod-done{text-decoration:line-through;opacity:.55}
-        .mmprod-timer{text-align:center;padding:28px 10px}
-        .mmprod-clock{font-size:clamp(54px,9vw,86px);font-weight:700;letter-spacing:-3px;font-variant-numeric:tabular-nums;margin:18px 0}
-        .mmprod-timer-actions{display:flex;justify-content:center;gap:9px;flex-wrap:wrap;margin-top:20px}
+        .mmprod-timer{text-align:center;padding:34px 26px}
+        .mmprod-timer .mmprod-tabs{justify-content:center;gap:10px;margin-bottom:8px}
+        .mmprod-tab{padding:12px 16px;min-height:46px}
+        .mmprod-clock{font-size:clamp(58px,8vw,88px);font-weight:750;letter-spacing:-3px;font-variant-numeric:tabular-nums;line-height:1.05;margin:24px 0 12px}
+        .mmprod-timer > .mmprod-muted{line-height:1.6;margin:0 auto;max-width:34rem}
+        .mmprod-timer-actions{display:flex;justify-content:center;align-items:center;gap:12px;flex-wrap:wrap;margin-top:26px}
+        .mmprod-timer-actions .mmprod-btn{min-height:46px;padding:12px 20px;min-width:88px}
+        .mmprod-timer > p:last-child{margin:22px auto 0!important;line-height:1.55;max-width:34rem}
+        .mmprod-card > h3 + .mmprod-muted{line-height:1.65;margin:8px 0 18px}
+        .mmprod-card > h3{margin-bottom:8px}
+        .mmprod-list{display:grid;gap:11px;margin-top:16px}
         .mmprod-priority{font-size:11px;border-radius:20px;padding:4px 8px;background:rgba(139,220,248,.12);color:#bfefff}
         .mmprod-delete{border:0;background:transparent;color:#ff9b9b;font-size:18px;padding:3px 7px}
-        @media(max-width:850px){.mmprod-grid{grid-template-columns:1fr}.mmprod-day{min-height:58px;padding:6px}.mmprod-card{padding:15px}}
+        @media(max-width:850px){.mmprod-grid{grid-template-columns:minmax(0,1fr)}.mmprod-day{min-height:58px;padding:6px}.mmprod-card{padding:20px}}
+        @media(max-width:520px){.mmprod-timer{padding:26px 16px}.mmprod-timer .mmprod-tabs{gap:7px}.mmprod-tab{padding:10px 11px;font-size:13px}.mmprod-clock{font-size:clamp(52px,15vw,72px)}.mmprod-timer-actions{gap:9px}.mmprod-timer-actions .mmprod-btn{flex:1 1 42%;min-width:0}.mmprod-row{align-items:flex-start;padding:11px}.mmprod-row strong{max-width:55%}}
         @media(max-width:480px){.mmprod-day{min-height:48px}.mmprod-daynum{font-size:11px}.mmprod-weekdays span{font-size:10px}.mmprod-dots{gap:2px}.mmprod-dot{width:5px;height:5px}.mmprod-formline{grid-template-columns:1fr}.mmprod-monthbar strong{font-size:15px}}
       `}</style>
 

@@ -74,6 +74,96 @@ function getLocalDateKey(date = new Date()) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
+function startOfMonday(date) {
+  const value = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+  value.setDate(value.getDate() - ((value.getDay() + 6) % 7))
+  return value
+}
+
+function shiftDate(date, days) {
+  const value = new Date(date)
+  value.setDate(value.getDate() + days)
+  return value
+}
+
+function formatDuration(seconds) {
+  const mins = Math.floor((Number(seconds) || 0) / 60)
+  const hrs = Math.floor(mins / 60)
+  return hrs ? `${hrs}h ${mins % 60}m` : `${mins}m`
+}
+
+function formatWeekLabel(start) {
+  const end = shiftDate(start, 6)
+  const options = { day: 'numeric', month: 'short' }
+  return `${start.toLocaleDateString(undefined, options)} – ${end.toLocaleDateString(undefined, { ...options, year: 'numeric' })}`
+}
+
+function TutorFormattedContent({ content }) {
+  const renderInline = (text, keyPrefix) => {
+    const parts = String(text || '').split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g)
+    return parts.map((part, index) => {
+      const key = `${keyPrefix}-${index}`
+      if (part.startsWith('**') && part.endsWith('**')) {
+        return <strong key={key}>{part.slice(2, -2)}</strong>
+      }
+      if (part.startsWith('*') && part.endsWith('*')) {
+        return <em key={key}>{part.slice(1, -1)}</em>
+      }
+      if (part.startsWith('`') && part.endsWith('`')) {
+        return <code key={key}>{part.slice(1, -1)}</code>
+      }
+      return part
+    })
+  }
+
+  const lines = String(content || '').replace(/\r/g, '').split('\n')
+  const blocks = []
+  let paragraph = []
+  let list = []
+  let listType = null
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return
+    blocks.push(<p key={`p-${blocks.length}`}>{paragraph.map((line, i) => <span key={i}>{i > 0 ? ' ' : ''}{renderInline(line, `p-${blocks.length}-${i}`)}</span>)}</p>)
+    paragraph = []
+  }
+  const flushList = () => {
+    if (!list.length) return
+    const ListTag = listType === 'number' ? 'ol' : 'ul'
+    blocks.push(<ListTag key={`list-${blocks.length}`}>{list.map((item, i) => <li key={i}>{renderInline(item, `li-${blocks.length}-${i}`)}</li>)}</ListTag>)
+    list = []
+    listType = null
+  }
+
+  lines.forEach((rawLine, index) => {
+    const line = rawLine.trim()
+    if (!line) { flushParagraph(); flushList(); return }
+    const heading = line.match(/^#{1,6}\s+(.+)$/)
+    if (heading) {
+      flushParagraph(); flushList()
+      const level = Math.min(line.match(/^#+/)[0].length, 3)
+      const HeadingTag = `h${level}`
+      blocks.push(<HeadingTag key={`h-${index}`}>{renderInline(heading[1].replace(/\s+#+$/, ''), `h-${index}`)}</HeadingTag>)
+      return
+    }
+    const bullet = line.match(/^[-*+]\s+(.+)$/)
+    const numbered = line.match(/^\d+[.)]\s+(.+)$/)
+    if (bullet || numbered) {
+      flushParagraph()
+      const nextType = numbered ? 'number' : 'bullet'
+      if (listType && listType !== nextType) flushList()
+      listType = nextType
+      list.push((bullet || numbered)[1])
+      return
+    }
+    flushList()
+    paragraph.push(line.replace(/^\\([*_#`])/g, '$1'))
+  })
+  flushParagraph()
+  flushList()
+  return <div className="tutor-formatted-content">{blocks}</div>
+}
+
 function App() {
   // Authentication
   const [session, setSession] = useState(null)
@@ -158,6 +248,87 @@ function App() {
 
   const [tasks, setTasks] = useState([])
   const productivityStorageKey = `mindmate-productivity-${userId || 'guest'}`
+
+  const [progressWeek, setProgressWeek] = useState(() => startOfMonday(new Date()))
+  const [progressSessions, setProgressSessions] = useState([])
+  const [progressAttempts, setProgressAttempts] = useState([])
+  const [progressQuizTitles, setProgressQuizTitles] = useState({})
+  const [progressLoading, setProgressLoading] = useState(false)
+  const [selectedProgressDay, setSelectedProgressDay] = useState(getLocalDateKey())
+  const focusSessionsKey = `mindmate-focus-sessions-${userId || 'guest'}`
+
+  useEffect(() => {
+    const loadFocusSessions = () => {
+      try {
+        const saved = JSON.parse(localStorage.getItem(focusSessionsKey) || '[]')
+        setProgressSessions(Array.isArray(saved) ? saved : [])
+      } catch {
+        setProgressSessions([])
+      }
+    }
+    loadFocusSessions()
+    window.addEventListener('storage', loadFocusSessions)
+    window.addEventListener('focus', loadFocusSessions)
+    return () => {
+      window.removeEventListener('storage', loadFocusSessions)
+      window.removeEventListener('focus', loadFocusSessions)
+    }
+  }, [focusSessionsKey])
+
+  useEffect(() => {
+    if (!userId) {
+      setProgressAttempts([])
+      setProgressQuizTitles({})
+      return
+    }
+    let cancelled = false
+    async function loadProgressQuizzes() {
+      setProgressLoading(true)
+      try {
+        const [{ data: quizzes, error: quizError }, { data: attempts, error: attemptError }] = await Promise.all([
+          supabase.from('study_quizzes').select('id,title').eq('user_id', userId),
+          supabase.from('study_quiz_attempts').select('*').eq('user_id', userId).order('created_at', { ascending: false }),
+        ])
+        if (quizError) throw quizError
+        if (attemptError) throw attemptError
+        if (!cancelled) {
+          setProgressQuizTitles(Object.fromEntries((quizzes || []).map(quiz => [quiz.id, quiz.title])))
+          setProgressAttempts(attempts || [])
+        }
+      } catch (error) {
+        console.error('Progress history could not be loaded:', error)
+        if (!cancelled) {
+          setProgressAttempts([])
+          setProgressQuizTitles({})
+        }
+      } finally {
+        if (!cancelled) setProgressLoading(false)
+      }
+    }
+    loadProgressQuizzes()
+    return () => { cancelled = true }
+  }, [userId, activePage])
+
+  const progressDays = useMemo(() => Array.from({ length: 7 }, (_, index) => {
+    const date = shiftDate(progressWeek, index)
+    const key = getLocalDateKey(date)
+    const sessions = progressSessions.filter(item => item.date === key)
+    const attempts = progressAttempts.filter(item => getLocalDateKey(new Date(item.created_at)) === key)
+    return { date, key, sessions, attempts, seconds: sessions.reduce((sum, item) => sum + (Number(item.durationSeconds) || 0), 0) }
+  }), [progressWeek, progressSessions, progressAttempts])
+
+  const weekEndKey = getLocalDateKey(shiftDate(progressWeek, 7))
+  const weekStartKey = getLocalDateKey(progressWeek)
+  const weekSessions = progressSessions.filter(item => item.date >= weekStartKey && item.date < weekEndKey)
+  const weekAttempts = progressAttempts.filter(item => {
+    const key = getLocalDateKey(new Date(item.created_at))
+    return key >= weekStartKey && key < weekEndKey
+  })
+  const totalFocusSeconds = weekSessions.reduce((sum, item) => sum + (Number(item.durationSeconds) || 0), 0)
+  const totalQuizScore = weekAttempts.reduce((sum, item) => sum + (Number(item.score) || 0), 0)
+  const totalQuizQuestions = weekAttempts.reduce((sum, item) => sum + (Number(item.total_questions) || 0), 0)
+  const averageQuizPercent = totalQuizQuestions ? Math.round(totalQuizScore / totalQuizQuestions * 100) : 0
+  const selectedDayData = progressDays.find(day => day.key === selectedProgressDay)
 
   useEffect(() => {
     try {
@@ -1471,7 +1642,7 @@ Add definitions, examples, explanations and important points."
                 tutorMessages.map((message, index) => (
                   <div className={`tutor-message ${message.role}`} key={index}>
                     <span>{message.role === 'user' ? 'YOU' : 'AI TUTOR'}</span>
-                    <p>{message.content}</p>
+                    <TutorFormattedContent content={message.content} />
                   </div>
                 ))
               )}
@@ -1763,6 +1934,35 @@ Add definitions, examples, explanations and important points."
             renderTutor()
           ) : activePage === 'My Planner' || activePage === 'Focus Centre' ? (
             null
+          ) : activePage === 'Progress' ? (
+            <section className="progress-page">
+              <div className="progress-heading">
+                <div><p className="eyebrow">YOUR LEARNING JOURNEY</p><h1>Your Progress</h1><p className="welcome-subtitle">A clearer picture of the work you're putting in.</p></div>
+                <div className="progress-week-nav"><button className="secondary-button" onClick={() => { const next = shiftDate(progressWeek, -7); setProgressWeek(next); setSelectedProgressDay(getLocalDateKey(next)) }}>←</button><strong>{formatWeekLabel(progressWeek)}</strong><button className="secondary-button" disabled={getLocalDateKey(progressWeek) >= getLocalDateKey(startOfMonday(new Date()))} onClick={() => { const next = shiftDate(progressWeek, 7); setProgressWeek(next); setSelectedProgressDay(getLocalDateKey(next)) }}>→</button><button className="text-action" onClick={() => { const current = startOfMonday(new Date()); setProgressWeek(current); setSelectedProgressDay(getLocalDateKey(new Date())) }}>This week</button></div>
+              </div>
+              <div className="progress-stat-grid">
+                <article className="progress-stat"><span>Focus time</span><strong>{formatDuration(totalFocusSeconds)}</strong><small>Total saved focus sessions</small></article>
+                <article className="progress-stat"><span>Study sessions</span><strong>{weekSessions.length}</strong><small>Pomodoro, countdown & stopwatch</small></article>
+                <article className="progress-stat"><span>Average session</span><strong>{weekSessions.length ? formatDuration(totalFocusSeconds / weekSessions.length) : '0m'}</strong><small>Across saved sessions</small></article>
+                <article className="progress-stat"><span>Quizzes attempted</span><strong>{weekAttempts.length}</strong><small>Completed and saved attempts</small></article>
+                <article className="progress-stat"><span>Average quiz score</span><strong>{weekAttempts.length ? `${averageQuizPercent}%` : '—'}</strong><small>Weighted by questions answered</small></article>
+                <article className="progress-stat"><span>Tasks completed</span><strong>{tasks.filter(task => task.done && task.due >= weekStartKey && task.due < weekEndKey).length}</strong><small>Completed tasks in this week</small></article>
+              </div>
+              <div className="progress-panels-grid">
+                <section className="panel progress-panel"><div className="panel-heading"><div><h3>Daily focus time</h3><p>Your saved study time, day by day</p></div><span className="panel-icon">◷</span></div><div className="progress-bars">{progressDays.map(day => { const max = Math.max(1, ...progressDays.map(item => item.seconds)); return <button className={`progress-bar-day ${selectedProgressDay === day.key ? 'selected' : ''}`} key={day.key} onClick={() => setSelectedProgressDay(day.key)}><div className="progress-bar-track"><span style={{ height: `${day.seconds ? Math.max(5, day.seconds / max * 100) : 0}%` }} /></div><strong>{day.seconds ? formatDuration(day.seconds) : '—'}</strong><small>{day.date.toLocaleDateString(undefined, { weekday: 'short' })}</small></button> })}</div></section>
+                <section className="panel progress-panel"><div className="panel-heading"><div><h3>Weekly activity</h3><p>Select a day to see its activity</p></div><span className="panel-icon">▦</span></div><div className="progress-activity-grid">{progressDays.map(day => <button key={day.key} className={`progress-activity-day ${selectedProgressDay === day.key ? 'selected' : ''} ${day.sessions.length || day.attempts.length ? 'has-activity' : ''}`} onClick={() => setSelectedProgressDay(day.key)}><strong>{day.date.toLocaleDateString(undefined, { weekday: 'short' })}</strong><span>{day.date.getDate()}</span><small>{day.sessions.length + day.attempts.length ? `${day.sessions.length + day.attempts.length} activities` : 'No activity'}</small></button>)}</div></section>
+              </div>
+              <section className="panel progress-panel"><div className="panel-heading"><div><h3>{selectedDayData?.date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' }) || 'Selected day'}</h3><p>Daily activity details</p></div><span className="panel-count">{(selectedDayData?.sessions.length || 0) + (selectedDayData?.attempts.length || 0)} activities</span></div>
+                {selectedDayData && selectedDayData.sessions.length ? <><h4 className="progress-subheading">Focus sessions</h4><div className="progress-history-list">{selectedDayData.sessions.map(item => <div className="progress-history-row" key={item.id}><div><strong>{item.subject || 'Study session'}</strong><small>{String(item.mode || 'focus').replace(/^./, c => c.toUpperCase())} · {new Date(item.completedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</small></div><b>{formatDuration(item.durationSeconds)}</b></div>)}</div></> : <p className="progress-empty">No saved focus sessions on this day.</p>}
+                {selectedDayData && selectedDayData.attempts.length ? <><h4 className="progress-subheading">Quiz attempts</h4><div className="progress-history-list">{selectedDayData.attempts.map(item => <div className="progress-history-row" key={item.id}><div><strong>{progressQuizTitles[item.quiz_id] || 'Saved quiz'}</strong><small>{new Date(item.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · {item.total_questions} questions</small></div><b>{item.score}/{item.total_questions} ({Math.round((Number(item.score) || 0) / Math.max(1, Number(item.total_questions) || 0) * 100)}%)</b></div>)}</div></> : <p className="progress-empty">No saved quiz attempts on this day.</p>}
+              </section>
+              <div className="progress-panels-grid">
+                <section className="panel progress-panel"><div className="panel-heading"><div><h3>Focus session history</h3><p>All saved sessions from this week</p></div><span className="panel-count">{weekSessions.length}</span></div>{weekSessions.length ? <div className="progress-history-list">{weekSessions.slice().sort((a,b) => new Date(b.completedAt) - new Date(a.completedAt)).map(item => <div className="progress-history-row" key={item.id}><div><strong>{item.subject || 'Study session'}</strong><small>{new Date(item.completedAt).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} · {item.mode}</small></div><b>{formatDuration(item.durationSeconds)}</b></div>)}</div> : <p className="progress-empty">Your saved focus sessions will appear here.</p>}</section>
+                <section className="panel progress-panel"><div className="panel-heading"><div><h3>Quiz performance</h3><p>Your completed quiz attempts this week</p></div><span className="panel-count">{weekAttempts.length}</span></div>{weekAttempts.length ? <div className="progress-history-list">{weekAttempts.map(item => <div className="progress-history-row" key={item.id}><div><strong>{progressQuizTitles[item.quiz_id] || 'Saved quiz'}</strong><small>{new Date(item.created_at).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</small></div><b>{item.score}/{item.total_questions} · {Math.round((Number(item.score) || 0) / Math.max(1, Number(item.total_questions) || 0) * 100)}%</b></div>)}</div> : <p className="progress-empty">Your completed quiz results will appear here.</p>}</section>
+              </div>
+              {progressLoading && <p className="progress-loading">Refreshing quiz history…</p>}
+              <p className="progress-note">Focus history is read from this browser's saved sessions. Quiz history is loaded from your MindMate account.</p>
+            </section>
           ) : activePage === 'My Notes' ? (
             <Notes subjects={subjects} onSaveNotes={saveNotesFromNotesPage} onOpenStudySet={openStudySetFromNotes} />
           ) : activePage === 'Quizzes' ? (
