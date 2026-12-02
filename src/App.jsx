@@ -1761,10 +1761,8 @@ Add definitions, examples, explanations and important points."
             renderLibrary()
           ) : activePage === 'AI Tutor' ? (
             renderTutor()
-          ) : activePage === 'My Planner' ? (
-            <Productivity userId={userId} initialView="planner" />
-          ) : activePage === 'Focus Centre' ? (
-            <Productivity userId={userId} initialView="focus" />
+          ) : activePage === 'My Planner' || activePage === 'Focus Centre' ? (
+            null
           ) : activePage === 'My Notes' ? (
             <Notes subjects={subjects} onSaveNotes={saveNotesFromNotesPage} onOpenStudySet={openStudySetFromNotes} />
           ) : activePage === 'Quizzes' ? (
@@ -1782,6 +1780,14 @@ Add definitions, examples, explanations and important points."
               </button>
             </section>
           )}
+
+          <div style={{ display: activePage === 'My Planner' || activePage === 'Focus Centre' ? 'block' : 'none' }}>
+            <Productivity
+              key={userId || 'guest'}
+              userId={userId}
+              initialView={activePage === 'My Planner' ? 'planner' : 'focus'}
+            />
+          </div>
 
           <footer className="app-footer">
             <span>MindMate</span>

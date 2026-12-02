@@ -1,38 +1,63 @@
 import { useEffect, useMemo, useState } from 'react'
 
 const pad = value => String(value).padStart(2, '0')
-const dateKey = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-const defaultTasks = []
+const dateKey = date =>
+  `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+
+const makeTimer = (mode = 'pomodoro', duration = 25) => ({
+  mode,
+  duration,
+  accumulatedMs: 0,
+  startedAt: null,
+  status: 'idle',
+  subject: 'Study session',
+})
+
+const formatTime = milliseconds => {
+  const seconds = Math.floor(milliseconds / 1000)
+  return `${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`
+}
 
 export default function Productivity({ userId, initialView = 'planner' }) {
   const storageKey = `mindmate-productivity-${userId || 'guest'}`
+  const timerKey = `mindmate-focus-timer-${userId || 'guest'}`
+  const sessionsKey = `mindmate-focus-sessions-${userId || 'guest'}`
+
   const [view, setView] = useState(initialView)
   const [todayKey, setTodayKey] = useState(() => dateKey(new Date()))
-  const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1))
+  const [month, setMonth] = useState(
+    () => new Date(new Date().getFullYear(), new Date().getMonth(), 1)
+  )
   const [selectedDate, setSelectedDate] = useState(() => dateKey(new Date()))
+
   const [events, setEvents] = useState([])
-  const [tasks, setTasks] = useState(defaultTasks)
+  const [tasks, setTasks] = useState([])
   const [storageLoaded, setStorageLoaded] = useState(false)
+
   const [eventTitle, setEventTitle] = useState('')
   const [eventTime, setEventTime] = useState('09:00')
   const [taskTitle, setTaskTitle] = useState('')
   const [taskDue, setTaskDue] = useState(() => dateKey(new Date()))
   const [taskPriority, setTaskPriority] = useState('Medium')
-  const [timerMode, setTimerMode] = useState('pomodoro')
-  const [duration, setDuration] = useState(25)
-  const [remaining, setRemaining] = useState(25 * 60)
-  const [elapsed, setElapsed] = useState(0)
-  const [running, setRunning] = useState(false)
-  const [sessions, setSessions] = useState(0)
+
+  const [timer, setTimer] = useState(() => makeTimer())
+  const [sessions, setSessions] = useState([])
+  const [timerLoaded, setTimerLoaded] = useState(false)
+  const [now, setNow] = useState(Date.now())
   const [focusSubject, setFocusSubject] = useState('Study session')
 
-  // Refresh the local date while the app is open. Historical tasks remain saved
-  // with their original due dates; only the selected day and new-task date move.
+  useEffect(() => {
+    setView(initialView)
+  }, [initialView])
+
+  // Keep the calendar date current.
   useEffect(() => {
     const refreshDate = () => setTodayKey(dateKey(new Date()))
-    const interval = window.setInterval(refreshDate, 60 * 1000)
+    const interval = window.setInterval(refreshDate, 60000)
+
     document.addEventListener('visibilitychange', refreshDate)
     window.addEventListener('focus', refreshDate)
+
     return () => {
       window.clearInterval(interval)
       document.removeEventListener('visibilitychange', refreshDate)
@@ -43,10 +68,19 @@ export default function Productivity({ userId, initialView = 'planner' }) {
   useEffect(() => {
     setSelectedDate(todayKey)
     setTaskDue(todayKey)
-    setMonth(new Date(Number(todayKey.slice(0, 4)), Number(todayKey.slice(5, 7)) - 1, 1))
+    setMonth(
+      new Date(
+        Number(todayKey.slice(0, 4)),
+        Number(todayKey.slice(5, 7)) - 1,
+        1
+      )
+    )
   }, [todayKey])
 
+  // Load planner data.
   useEffect(() => {
+    setStorageLoaded(false)
+
     try {
       const saved = JSON.parse(localStorage.getItem(storageKey) || '{}')
       setEvents(Array.isArray(saved.events) ? saved.events : [])
@@ -55,15 +89,21 @@ export default function Productivity({ userId, initialView = 'planner' }) {
       setEvents([])
       setTasks([])
     }
+
     setStorageLoaded(true)
   }, [storageKey])
 
+  // Save planner data.
   useEffect(() => {
     if (!storageLoaded) return
+
     localStorage.setItem(storageKey, JSON.stringify({ events, tasks }))
-    window.dispatchEvent(new CustomEvent('mindmate-tasks-updated', {
-      detail: { userId: userId || 'guest', tasks },
-    }))
+
+    window.dispatchEvent(
+      new CustomEvent('mindmate-tasks-updated', {
+        detail: { userId: userId || 'guest', tasks },
+      })
+    )
   }, [storageKey, events, tasks, storageLoaded, userId])
 
   useEffect(() => {
@@ -71,34 +111,81 @@ export default function Productivity({ userId, initialView = 'planner' }) {
       if (event.detail?.userId !== (userId || 'guest')) return
       if (Array.isArray(event.detail.tasks)) setTasks(event.detail.tasks)
     }
+
     window.addEventListener('mindmate-tasks-updated', handleTaskUpdate)
-    return () => window.removeEventListener('mindmate-tasks-updated', handleTaskUpdate)
+    return () =>
+      window.removeEventListener('mindmate-tasks-updated', handleTaskUpdate)
   }, [userId])
 
+  // Load timer and saved session history.
   useEffect(() => {
-    if (!running) return undefined
-    const timer = window.setInterval(() => {
-      if (timerMode === 'stopwatch') {
-        setElapsed(value => value + 1)
-      } else {
-        setRemaining(value => Math.max(0, value - 1))
-      }
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [running, timerMode])
+    setTimerLoaded(false)
 
-  useEffect(() => {
-    if (running && timerMode !== 'stopwatch' && remaining === 0) {
-      setRunning(false)
-      setSessions(count => count + 1)
+    try {
+      const savedTimer = JSON.parse(localStorage.getItem(timerKey) || 'null')
+      const savedSessions = JSON.parse(
+        localStorage.getItem(sessionsKey) || '[]'
+      )
+
+      setTimer(savedTimer || makeTimer())
+      setSessions(Array.isArray(savedSessions) ? savedSessions : [])
+    } catch {
+      setTimer(makeTimer())
+      setSessions([])
     }
-  }, [running, timerMode, remaining])
+
+    setNow(Date.now())
+    setTimerLoaded(true)
+  }, [timerKey, sessionsKey])
+
+  // Persist timer state, including its start timestamp.
+  useEffect(() => {
+    if (!timerLoaded) return
+    localStorage.setItem(timerKey, JSON.stringify(timer))
+  }, [timer, timerKey, timerLoaded])
+
+  // Refresh the display. Actual time is calculated from timestamps,
+  // so browser background-tab throttling won't lose elapsed time.
+  useEffect(() => {
+    if (!timer.startedAt) return
+
+    const interval = window.setInterval(() => {
+      setNow(Date.now())
+    }, 250)
+
+    return () => window.clearInterval(interval)
+  }, [timer.startedAt])
+
+  const elapsedMs =
+    timer.accumulatedMs +
+    (timer.startedAt ? Math.max(0, now - timer.startedAt) : 0)
+
+  const isCountdown = timer.mode !== 'stopwatch'
+  const totalMs = timer.duration * 60 * 1000
+  const remainingMs = isCountdown
+    ? Math.max(0, totalMs - elapsedMs)
+    : elapsedMs
+
+  const running = Boolean(timer.startedAt)
+
+  // A countdown reaching zero becomes stopped and can be saved.
+  useEffect(() => {
+    if (!running || !isCountdown || remainingMs > 0) return
+
+    setTimer(current => ({
+      ...current,
+      accumulatedMs: current.duration * 60 * 1000,
+      startedAt: null,
+      status: 'stopped',
+    }))
+  }, [running, isCountdown, remainingMs])
 
   const calendarDays = useMemo(() => {
     const first = new Date(month.getFullYear(), month.getMonth(), 1)
     const mondayOffset = (first.getDay() + 6) % 7
     const start = new Date(first)
     start.setDate(first.getDate() - mondayOffset)
+
     return Array.from({ length: 42 }, (_, index) => {
       const date = new Date(start)
       date.setDate(start.getDate() + index)
@@ -109,40 +196,160 @@ export default function Productivity({ userId, initialView = 'planner' }) {
   const selectedEvents = events
     .filter(event => event.date === selectedDate)
     .sort((a, b) => a.time.localeCompare(b.time))
+
   const selectedTasks = tasks
     .filter(task => task.due === selectedDate)
     .sort((a, b) => (a.done === b.done ? 0 : a.done ? 1 : -1))
+
   const completedTasks = tasks.filter(task => task.done).length
 
   function addEvent(event) {
     event.preventDefault()
     if (!eventTitle.trim()) return
-    setEvents(items => [...items, { id: crypto.randomUUID(), title: eventTitle.trim(), date: selectedDate, time: eventTime }])
+
+    setEvents(items => [
+      ...items,
+      {
+        id: crypto.randomUUID(),
+        title: eventTitle.trim(),
+        date: selectedDate,
+        time: eventTime,
+      },
+    ])
+
     setEventTitle('')
   }
 
   function addTask(event) {
     event.preventDefault()
     if (!taskTitle.trim()) return
-    setTasks(items => [...items, { id: crypto.randomUUID(), title: taskTitle.trim(), due: taskDue, priority: taskPriority, done: false }])
+
+    setTasks(items => [
+      ...items,
+      {
+        id: crypto.randomUUID(),
+        title: taskTitle.trim(),
+        due: taskDue,
+        priority: taskPriority,
+        done: false,
+      },
+    ])
+
     setTaskTitle('')
   }
 
   function chooseTimerMode(mode) {
-    setRunning(false)
-    setTimerMode(mode)
-    setElapsed(0)
-    setRemaining(mode === 'pomodoro' ? 25 * 60 : duration * 60)
+    if (
+      elapsedMs > 0 &&
+      !window.confirm('Discard the current timer session and switch modes?')
+    ) {
+      return
+    }
+
+    const nextDuration = mode === 'pomodoro' ? 25 : timer.duration
+    setTimer(makeTimer(mode, nextDuration))
+  }
+
+  function changeDuration(value) {
+    const nextDuration = Math.max(1, Math.min(180, Number(value) || 1))
+
+    setTimer(current => ({
+      ...current,
+      duration: nextDuration,
+      accumulatedMs: 0,
+      startedAt: null,
+      status: 'idle',
+    }))
+  }
+
+  function startTimer() {
+    if (running) return
+
+    setTimer(current => ({
+      ...current,
+      subject: focusSubject.trim() || 'Study session',
+      startedAt: Date.now(),
+      status: 'running',
+    }))
+
+    setNow(Date.now())
+  }
+
+  function pauseTimer() {
+    if (!running) return
+
+    const frozenElapsed =
+      timer.accumulatedMs + Math.max(0, Date.now() - timer.startedAt)
+
+    setTimer(current => ({
+      ...current,
+      accumulatedMs: frozenElapsed,
+      startedAt: null,
+      status: 'paused',
+    }))
+  }
+
+  function stopTimer() {
+    if (running) {
+      const frozenElapsed =
+        timer.accumulatedMs + Math.max(0, Date.now() - timer.startedAt)
+
+      setTimer(current => ({
+        ...current,
+        accumulatedMs: frozenElapsed,
+        startedAt: null,
+        status: 'stopped',
+      }))
+    } else {
+      setTimer(current => ({ ...current, status: 'stopped' }))
+    }
+
+    setNow(Date.now())
   }
 
   function resetTimer() {
-    setRunning(false)
-    setElapsed(0)
-    setRemaining(timerMode === 'pomodoro' ? 25 * 60 : duration * 60)
+    if (
+      elapsedMs > 0 &&
+      !window.confirm('Reset this timer? The unsaved session will be discarded.')
+    ) {
+      return
+    }
+
+    setTimer(makeTimer(timer.mode, timer.duration))
   }
 
-  const clock = timerMode === 'stopwatch' ? elapsed : remaining
-  const timerText = `${pad(Math.floor(clock / 60))}:${pad(clock % 60)}`
+  function saveSession() {
+    if (running) {
+      window.alert('Stop the timer before saving your session.')
+      return
+    }
+
+    const durationSeconds = Math.floor(elapsedMs / 1000)
+
+    if (durationSeconds < 1) {
+      window.alert('There is no time recorded to save yet.')
+      return
+    }
+
+    const session = {
+      id: crypto.randomUUID(),
+      subject: timer.subject || focusSubject.trim() || 'Study session',
+      mode: timer.mode,
+      durationSeconds,
+      date: dateKey(new Date()),
+      completedAt: new Date().toISOString(),
+    }
+
+    setSessions(current => {
+      const updated = [session, ...current]
+      localStorage.setItem(sessionsKey, JSON.stringify(updated))
+      return updated
+    })
+
+    setTimer(makeTimer(timer.mode, timer.duration))
+  }
+
+  const clockText = formatTime(remainingMs)
 
   return (
     <section className="mmprod">
@@ -181,7 +388,6 @@ export default function Productivity({ userId, initialView = 'planner' }) {
         .mmprod-timer{text-align:center;padding:28px 10px}
         .mmprod-clock{font-size:clamp(54px,9vw,86px);font-weight:700;letter-spacing:-3px;font-variant-numeric:tabular-nums;margin:18px 0}
         .mmprod-timer-actions{display:flex;justify-content:center;gap:9px;flex-wrap:wrap;margin-top:20px}
-        .mmprod-statrow{display:flex;justify-content:center;gap:24px;color:var(--text-muted,#91a3ad);font-size:13px}
         .mmprod-priority{font-size:11px;border-radius:20px;padding:4px 8px;background:rgba(139,220,248,.12);color:#bfefff}
         .mmprod-delete{border:0;background:transparent;color:#ff9b9b;font-size:18px;padding:3px 7px}
         @media(max-width:850px){.mmprod-grid{grid-template-columns:1fr}.mmprod-day{min-height:58px;padding:6px}.mmprod-card{padding:15px}}
@@ -192,13 +398,22 @@ export default function Productivity({ userId, initialView = 'planner' }) {
         <div>
           <p className="eyebrow">PLAN · FOCUS · MAKE PROGRESS</p>
           <h1>{initialView === 'focus' ? 'Focus Centre' : 'My Planner'}</h1>
-          <p>{initialView === 'focus' ? 'Give one thing your full attention.' : 'Your tasks, schedule and study calendar in one place.'}</p>
+          <p>
+            {initialView === 'focus'
+              ? 'Give one thing your full attention.'
+              : 'Your tasks, schedule and study calendar in one place.'}
+          </p>
         </div>
+
         <div className="mmprod-tabs">
-          {initialView !== 'focus' && <button className={`mmprod-tab ${view === 'planner' ? 'active' : ''}`} onClick={() => setView('planner')}>Planner</button>}
-          {initialView !== 'focus' && <button className={`mmprod-tab ${view === 'calendar' ? 'active' : ''}`} onClick={() => setView('calendar')}>Calendar</button>}
-          {initialView !== 'focus' && <button className={`mmprod-tab ${view === 'tasks' ? 'active' : ''}`} onClick={() => setView('tasks')}>Tasks</button>}
-          <button className={`mmprod-tab ${view === 'focus' || initialView === 'focus' ? 'active' : ''}`} onClick={() => setView('focus')}>Focus Centre</button>
+          {initialView !== 'focus' && (
+            <>
+              <button className={`mmprod-tab ${view === 'planner' ? 'active' : ''}`} onClick={() => setView('planner')}>Planner</button>
+              <button className={`mmprod-tab ${view === 'calendar' ? 'active' : ''}`} onClick={() => setView('calendar')}>Calendar</button>
+              <button className={`mmprod-tab ${view === 'tasks' ? 'active' : ''}`} onClick={() => setView('tasks')}>Tasks</button>
+            </>
+          )}
+          <button className={`mmprod-tab ${view === 'focus' ? 'active' : ''}`} onClick={() => setView('focus')}>Focus Centre</button>
         </div>
       </div>
 
@@ -206,21 +421,33 @@ export default function Productivity({ userId, initialView = 'planner' }) {
         <div className="mmprod-grid">
           <div className="mmprod-card">
             <div className="mmprod-monthbar">
-              <button className="mmprod-iconbtn" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))} aria-label="Previous month">←</button>
+              <button className="mmprod-iconbtn" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}>←</button>
               <strong>{month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</strong>
-              <button className="mmprod-iconbtn" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))} aria-label="Next month">→</button>
+              <button className="mmprod-iconbtn" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}>→</button>
               <button className="mmprod-btn" onClick={() => { setMonth(new Date()); setSelectedDate(todayKey) }}>Today</button>
             </div>
-            <div className="mmprod-weekdays">{['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day => <span key={day}>{day}</span>)}</div>
+
+            <div className="mmprod-weekdays">
+              {['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day => <span key={day}>{day}</span>)}
+            </div>
+
             <div className="mmprod-calendar">
               {calendarDays.map(date => {
                 const key = dateKey(date)
                 const hasEvents = events.some(event => event.date === key)
                 const hasTasks = tasks.some(task => task.due === key)
+
                 return (
-                  <button key={key} className={`mmprod-day ${date.getMonth() !== month.getMonth() ? 'outside' : ''} ${key === todayKey ? 'today' : ''} ${key === selectedDate ? 'selected' : ''}`} onClick={() => setSelectedDate(key)}>
+                  <button
+                    key={key}
+                    className={`mmprod-day ${date.getMonth() !== month.getMonth() ? 'outside' : ''} ${key === todayKey ? 'today' : ''} ${key === selectedDate ? 'selected' : ''}`}
+                    onClick={() => setSelectedDate(key)}
+                  >
                     <span className="mmprod-daynum">{date.getDate()}</span>
-                    <span className="mmprod-dots">{hasEvents && <i className="mmprod-dot" title="Event" />}{hasTasks && <i className="mmprod-dot" title="Task" />}</span>
+                    <span className="mmprod-dots">
+                      {hasEvents && <i className="mmprod-dot" title="Event" />}
+                      {hasTasks && <i className="mmprod-dot" title="Task" />}
+                    </span>
                   </button>
                 )
               })}
@@ -230,26 +457,35 @@ export default function Productivity({ userId, initialView = 'planner' }) {
           <div className="mmprod-card">
             <h3>{new Date(`${selectedDate}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
             <p className="mmprod-muted">Your schedule for this day</p>
+
             <div className="mmprod-list">
               {selectedEvents.map(event => (
                 <div className="mmprod-row" key={event.id}>
                   <div><strong>{event.title}</strong><small>{event.time}</small></div>
-                  <button className="mmprod-delete" onClick={() => setEvents(items => items.filter(item => item.id !== event.id))} aria-label="Delete event">×</button>
+                  <button className="mmprod-delete" onClick={() => setEvents(items => items.filter(item => item.id !== event.id))}>×</button>
                 </div>
               ))}
+
               {selectedTasks.map(task => (
                 <div className="mmprod-row" key={task.id}>
-                  <label className="mmprod-check"><input type="checkbox" checked={task.done} onChange={() => setTasks(items => items.map(item => item.id === task.id ? { ...item, done: !item.done } : item))} /><span className={task.done ? 'mmprod-done' : ''}>{task.title}</span></label>
+                  <label className="mmprod-check">
+                    <input type="checkbox" checked={task.done} onChange={() => setTasks(items => items.map(item => item.id === task.id ? { ...item, done: !item.done } : item))} />
+                    <span className={task.done ? 'mmprod-done' : ''}>{task.title}</span>
+                  </label>
                   <span className="mmprod-priority">{task.priority}</span>
                 </div>
               ))}
-              {!selectedEvents.length && !selectedTasks.length && <div className="mmprod-empty">Nothing scheduled yet. Add an event or task below.</div>}
+
+              {!selectedEvents.length && !selectedTasks.length && (
+                <div className="mmprod-empty">Nothing scheduled yet. Add an event or task below.</div>
+              )}
             </div>
+
             <form className="mmprod-form" onSubmit={addEvent}>
               <strong>Add an event</strong>
-              <input value={eventTitle} onChange={event => setEventTitle(event.target.value)} placeholder="e.g. Java revision" aria-label="Event title" required />
+              <input value={eventTitle} onChange={event => setEventTitle(event.target.value)} placeholder="e.g. Java revision" required />
               <div className="mmprod-formline">
-                <input type="time" value={eventTime} onChange={event => setEventTime(event.target.value)} aria-label="Event time" />
+                <input type="time" value={eventTime} onChange={event => setEventTime(event.target.value)} />
                 <button className="mmprod-btn primary" type="submit">Add event</button>
               </div>
             </form>
@@ -260,55 +496,155 @@ export default function Productivity({ userId, initialView = 'planner' }) {
       {(view === 'planner' || view === 'tasks') && (
         <div className="mmprod-card">
           <div className="mmprod-head">
-            <div><h3>Task planner</h3><p className="mmprod-muted">All saved tasks · {completedTasks} of {tasks.length} completed</p></div>
+            <div>
+              <h3>Task planner</h3>
+              <p className="mmprod-muted">All saved tasks · {completedTasks} of {tasks.length} completed</p>
+            </div>
             <span className="mmprod-priority">{tasks.length ? Math.round(completedTasks / tasks.length * 100) : 0}% complete</span>
           </div>
+
           <form className="mmprod-form" onSubmit={addTask}>
-            <input value={taskTitle} onChange={event => setTaskTitle(event.target.value)} placeholder="What do you need to get done?" aria-label="Task title" required />
+            <input value={taskTitle} onChange={event => setTaskTitle(event.target.value)} placeholder="What do you need to get done?" required />
             <div className="mmprod-formline">
-              <input type="date" value={taskDue} onChange={event => setTaskDue(event.target.value)} aria-label="Task due date" />
-              <select value={taskPriority} onChange={event => setTaskPriority(event.target.value)} aria-label="Task priority"><option>Low</option><option>Medium</option><option>High</option></select>
+              <input type="date" value={taskDue} onChange={event => setTaskDue(event.target.value)} />
+              <select value={taskPriority} onChange={event => setTaskPriority(event.target.value)}>
+                <option>Low</option><option>Medium</option><option>High</option>
+              </select>
               <button className="mmprod-btn primary" type="submit">Add task</button>
             </div>
           </form>
+
           <div className="mmprod-list">
             {tasks.length ? tasks.slice().sort((a,b) => a.due.localeCompare(b.due)).map(task => (
               <div className="mmprod-row" key={task.id}>
-                <label className="mmprod-check"><input type="checkbox" checked={task.done} onChange={() => setTasks(items => items.map(item => item.id === task.id ? { ...item, done: !item.done } : item))} /><span className={task.done ? 'mmprod-done' : ''}>{task.title}<small>{task.due}</small></span></label>
-                <div><span className="mmprod-priority">{task.priority}</span><button className="mmprod-delete" onClick={() => setTasks(items => items.filter(item => item.id !== task.id))} aria-label="Delete task">×</button></div>
+                <label className="mmprod-check">
+                  <input type="checkbox" checked={task.done} onChange={() => setTasks(items => items.map(item => item.id === task.id ? { ...item, done: !item.done } : item))} />
+                  <span className={task.done ? 'mmprod-done' : ''}>{task.title}<small>{task.due}</small></span>
+                </label>
+                <div>
+                  <span className="mmprod-priority">{task.priority}</span>
+                  <button className="mmprod-delete" onClick={() => setTasks(items => items.filter(item => item.id !== task.id))}>×</button>
+                </div>
               </div>
             )) : <div className="mmprod-empty">Your task list is clear. Add your first task above.</div>}
           </div>
         </div>
       )}
 
-      {(view === 'focus' || initialView === 'focus') && (
+      {view === 'focus' && (
         <div className="mmprod-grid">
           <div className="mmprod-card mmprod-timer">
-            <div className="mmprod-tabs" style={{justifyContent:'center'}}>
-              <button className={`mmprod-tab ${timerMode === 'pomodoro' ? 'active' : ''}`} onClick={() => chooseTimerMode('pomodoro')}>Pomodoro</button>
-              <button className={`mmprod-tab ${timerMode === 'countdown' ? 'active' : ''}`} onClick={() => chooseTimerMode('countdown')}>Countdown</button>
-              <button className={`mmprod-tab ${timerMode === 'stopwatch' ? 'active' : ''}`} onClick={() => chooseTimerMode('stopwatch')}>Stopwatch</button>
+            <div className="mmprod-tabs" style={{ justifyContent: 'center' }}>
+              <button className={`mmprod-tab ${timer.mode === 'pomodoro' ? 'active' : ''}`} onClick={() => chooseTimerMode('pomodoro')}>Pomodoro</button>
+              <button className={`mmprod-tab ${timer.mode === 'countdown' ? 'active' : ''}`} onClick={() => chooseTimerMode('countdown')}>Countdown</button>
+              <button className={`mmprod-tab ${timer.mode === 'stopwatch' ? 'active' : ''}`} onClick={() => chooseTimerMode('stopwatch')}>Stopwatch</button>
             </div>
-            <div className="mmprod-clock">{timerText}</div>
-            <p className="mmprod-muted">{timerMode === 'stopwatch' ? 'Track how long you focus.' : timerMode === 'pomodoro' ? '25 minutes of focus, followed by a break.' : 'Set a custom focus countdown.'}</p>
-            {timerMode === 'countdown' && <div style={{maxWidth:180,margin:'14px auto'}}><label className="mmprod-muted">Minutes <input style={{width:'100%',marginTop:6}} type="number" min="1" max="180" value={duration} disabled={running} onChange={event => { const value = Math.max(1, Math.min(180, Number(event.target.value) || 1)); setDuration(value); setRemaining(value * 60) }} /></label></div>}
+
+            <div className="mmprod-clock">{clockText}</div>
+
+            <p className="mmprod-muted">
+              {timer.mode === 'stopwatch'
+                ? 'Track how long you focus.'
+                : timer.mode === 'pomodoro'
+                  ? '25 minutes of focus, followed by a break.'
+                  : 'Set a custom focus countdown.'}
+            </p>
+
+            {timer.mode === 'countdown' && (
+              <div style={{ maxWidth: 180, margin: '14px auto' }}>
+                <label className="mmprod-muted">
+                  Minutes
+                  <input
+                    style={{ width: '100%', marginTop: 6 }}
+                    type="number"
+                    min="1"
+                    max="180"
+                    value={timer.duration}
+                    disabled={running}
+                    onChange={event => changeDuration(event.target.value)}
+                  />
+                </label>
+              </div>
+            )}
+
             <div className="mmprod-timer-actions">
-              <button className="mmprod-btn primary" onClick={() => setRunning(value => !value)}>{running ? 'Pause' : 'Start'}</button>
+              {running ? (
+                <>
+                  <button className="mmprod-btn primary" onClick={pauseTimer}>Pause</button>
+                  <button className="mmprod-btn" onClick={stopTimer}>Stop</button>
+                </>
+              ) : (
+                <button className="mmprod-btn primary" onClick={startTimer}>
+                  {timer.status === 'paused' ? 'Resume' : 'Start'}
+                </button>
+              )}
+
+              {!running && elapsedMs > 0 && (
+                <button className="mmprod-btn primary" onClick={saveSession}>Save Session</button>
+              )}
+
               <button className="mmprod-btn" onClick={resetTimer}>Reset</button>
             </div>
+
+            <p className="mmprod-muted" style={{ marginTop: 16 }}>
+              {running ? 'Timer running — you can move to another page.' :
+                timer.status === 'paused' ? 'Timer paused.' :
+                  timer.status === 'stopped' ? 'Session stopped. Save it to add it to your history.' :
+                    'Your timer state is saved automatically.'}
+            </p>
           </div>
+
           <div className="mmprod-card">
             <h3>Focus session</h3>
             <p className="mmprod-muted">Give this session a name and keep your attention on one thing.</p>
+
             <form className="mmprod-form" onSubmit={event => event.preventDefault()}>
-              <label className="mmprod-muted">Session name<input value={focusSubject} onChange={event => setFocusSubject(event.target.value)} placeholder="What are you working on?" /></label>
+              <label className="mmprod-muted">
+                Session name
+                <input
+                  value={focusSubject}
+                  onChange={event => setFocusSubject(event.target.value)}
+                  placeholder="What are you working on?"
+                  disabled={running}
+                />
+              </label>
             </form>
+
             <div className="mmprod-list">
-              <div className="mmprod-row"><span>Completed focus sessions</span><strong>{sessions}</strong></div>
-              <div className="mmprod-row"><span>Current session</span><strong>{focusSubject || 'Study session'}</strong></div>
+              <div className="mmprod-row">
+                <span>Saved focus sessions</span>
+                <strong>{sessions.length}</strong>
+              </div>
+              <div className="mmprod-row">
+                <span>Current session</span>
+                <strong>{focusSubject || 'Study session'}</strong>
+              </div>
+              <div className="mmprod-row">
+                <span>Total focus time</span>
+                <strong>
+                  {Math.floor(sessions.reduce((sum, item) => sum + item.durationSeconds, 0) / 60)} min
+                </strong>
+              </div>
             </div>
-            <p className="mmprod-empty">Keep this tab open while the timer runs. Browser notifications and background audio are not enabled yet.</p>
+
+            <h3 style={{ marginTop: 24 }}>Recent sessions</h3>
+            <div className="mmprod-list">
+              {sessions.slice(0, 5).map(session => (
+                <div className="mmprod-row" key={session.id}>
+                  <div>
+                    <strong>{session.subject}</strong>
+                    <small>{new Date(session.completedAt).toLocaleString()}</small>
+                  </div>
+                  <span className="mmprod-priority">
+                    {Math.floor(session.durationSeconds / 60)} min
+                  </span>
+                </div>
+              ))}
+
+              {!sessions.length && (
+                <p className="mmprod-empty">Your saved focus sessions will appear here.</p>
+              )}
+            </div>
           </div>
         </div>
       )}
