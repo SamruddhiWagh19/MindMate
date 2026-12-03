@@ -243,18 +243,78 @@ function App() {
   const preferencesKey = `mindmate-preferences-${userId || 'guest'}`
 
   useEffect(() => {
-    setProfileName(studentName)
-    try {
-      setProfilePhoto(localStorage.getItem(profilePhotoKey) || '')
-      setSelectedTheme(localStorage.getItem(themeKey) || 'icy')
-      setThemeReadyUser(userId || 'guest')
-      const savedPreferences = JSON.parse(localStorage.getItem(preferencesKey) || '{}')
-      setPreferences(current => ({ ...current, ...savedPreferences }))
-      setPreferencesReadyUser(userId || 'guest')
-    } catch (error) {
-      console.warn('Could not load saved profile preferences:', error)
+    let cancelled = false
+
+    async function loadProfileSettings() {
+      setProfileName(studentName)
+
+      try {
+        const localPhoto = localStorage.getItem(profilePhotoKey) || ''
+        setSelectedTheme(localStorage.getItem(themeKey) || 'icy')
+        setThemeReadyUser(userId || 'guest')
+
+        const savedPreferences = JSON.parse(localStorage.getItem(preferencesKey) || '{}')
+        setPreferences(current => ({ ...current, ...savedPreferences }))
+        setPreferencesReadyUser(userId || 'guest')
+
+        if (!userId) {
+          if (!cancelled) setProfilePhoto(localPhoto)
+          return
+        }
+
+        const storage = supabase.storage.from('avatars')
+        const avatarPath = `${userId}/avatar.jpg`
+
+        // Private bucket: create a fresh, temporary URL for this signed-in session.
+        const { data: cloudPhoto, error: cloudPhotoError } = await storage.createSignedUrl(
+          avatarPath,
+          604800
+        )
+
+        if (!cloudPhotoError && cloudPhoto?.signedUrl) {
+          if (!cancelled) setProfilePhoto(cloudPhoto.signedUrl)
+          try { localStorage.removeItem(profilePhotoKey) } catch {}
+          return
+        }
+
+        // Migrate an older browser-saved picture if the account has no cloud copy yet.
+        if (localPhoto) {
+          const response = await fetch(localPhoto)
+          if (!response.ok) throw new Error('Could not read the locally saved profile picture.')
+          const imageBlob = await response.blob()
+
+          const { error: uploadError } = await storage.upload(avatarPath, imageBlob, {
+            contentType: 'image/jpeg',
+            upsert: true,
+          })
+          if (uploadError) throw uploadError
+
+          const { data: migratedPhoto, error: migratedUrlError } = await storage.createSignedUrl(
+            avatarPath,
+            604800
+          )
+          if (migratedUrlError) throw migratedUrlError
+
+          if (!cancelled) setProfilePhoto(migratedPhoto.signedUrl)
+          try { localStorage.removeItem(profilePhotoKey) } catch {}
+        } else if (!cancelled) {
+          setProfilePhoto('')
+        }
+      } catch (error) {
+        console.warn('Could not load or migrate the profile picture:', error)
+        // Keep a local copy visible if cloud loading/migration is temporarily unavailable.
+        if (!cancelled) {
+          try { setProfilePhoto(localStorage.getItem(profilePhotoKey) || '') } catch { setProfilePhoto('') }
+        }
+      }
     }
-  }, [userId])
+
+    loadProfileSettings()
+
+    return () => {
+      cancelled = true
+    }
+  }, [userId, studentName, profilePhotoKey, themeKey, preferencesKey])
 
   useEffect(() => {
     document.documentElement.dataset.theme = selectedTheme
@@ -265,44 +325,83 @@ function App() {
     if (preferencesReadyUser === (userId || 'guest')) localStorage.setItem(preferencesKey, JSON.stringify(preferences))
   }, [preferences, preferencesKey, preferencesReadyUser, userId])
 
-  function handleProfilePhoto(event) {
-    const file = event.target.files?.[0]
+  async function handleProfilePhoto(event) {
+    const input = event.target
+    const file = input.files?.[0]
     if (!file) return
+
     if (!file.type.startsWith('image/')) {
       setProfileMessage('Please choose an image file.')
+      input.value = ''
       return
     }
+
     if (file.size > 8 * 1024 * 1024) {
       setProfileMessage('Choose an image smaller than 8 MB.')
+      input.value = ''
       return
     }
-    const reader = new FileReader()
-    reader.onload = () => {
-      const image = new Image()
-      image.onload = () => {
-        const canvas = document.createElement('canvas')
-        const size = 320
-        canvas.width = size
-        canvas.height = size
-        const context = canvas.getContext('2d')
-        const scale = Math.max(size / image.width, size / image.height)
-        const width = image.width * scale
-        const height = image.height * scale
-        context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height)
-        const compressed = canvas.toDataURL('image/jpeg', 0.82)
-        try {
-          localStorage.setItem(profilePhotoKey, compressed)
-          setProfilePhoto(compressed)
-          setProfileMessage('Profile picture updated on this device.')
-        } catch {
-          setProfileMessage('This image could not be saved. Try a smaller picture.')
-        }
-      }
-      image.src = String(reader.result)
+
+    if (!userId) {
+      setProfileMessage('Please sign in to upload a profile picture.')
+      input.value = ''
+      return
     }
-    reader.readAsDataURL(file)
-    event.target.value = ''
+
+    setProfileMessage('Uploading profile picture...')
+
+    try {
+      const imageData = await new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result)
+        reader.onerror = () => reject(new Error('Could not read the selected image.'))
+        reader.readAsDataURL(file)
+      })
+
+      const image = await new Promise((resolve, reject) => {
+        const img = new Image()
+        img.onload = () => resolve(img)
+        img.onerror = () => reject(new Error('Could not process the selected image.'))
+        img.src = String(imageData)
+      })
+
+      const canvas = document.createElement('canvas')
+      const size = 320
+      canvas.width = size
+      canvas.height = size
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('Image processing is unavailable in this browser.')
+
+      const scale = Math.max(size / image.width, size / image.height)
+      const width = image.width * scale
+      const height = image.height * scale
+      context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height)
+
+      const compressedBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.82))
+      if (!compressedBlob) throw new Error('Could not compress the selected image.')
+
+      const avatarPath = `${userId}/avatar.jpg`
+      const storage = supabase.storage.from('avatars')
+      const { error: uploadError } = await storage.upload(avatarPath, compressedBlob, {
+        contentType: 'image/jpeg',
+        upsert: true,
+      })
+      if (uploadError) throw uploadError
+
+      const { data, error: urlError } = await storage.createSignedUrl(avatarPath, 604800)
+      if (urlError) throw urlError
+
+      setProfilePhoto(data.signedUrl)
+      try { localStorage.removeItem(profilePhotoKey) } catch {}
+      setProfileMessage('Profile picture saved to your account and synced across devices!')
+    } catch (error) {
+      console.error('Profile picture upload failed:', error)
+      setProfileMessage(error?.message || 'Could not upload your profile picture. Please try again.')
+    } finally {
+      input.value = ''
+    }
   }
+
 
   async function saveProfileName() {
     const nextName = profileName.trim()
@@ -322,10 +421,26 @@ function App() {
     setProfileMessage('Your display name has been updated.')
   }
 
-  function removeProfilePhoto() {
-    localStorage.removeItem(profilePhotoKey)
+  async function removeProfilePhoto() {
+    if (!userId) {
+      setProfileMessage('Please sign in to remove your profile picture.')
+      return
+    }
+
+    setProfileMessage('Removing profile picture...')
+
+    const avatarPath = `${userId}/avatar.jpg`
+    const { error } = await supabase.storage.from('avatars').remove([avatarPath])
+
+    if (error) {
+      console.error('Profile picture removal failed:', error)
+      setProfileMessage(error.message || 'Could not remove your profile picture.')
+      return
+    }
+
+    try { localStorage.removeItem(profilePhotoKey) } catch {}
     setProfilePhoto('')
-    setProfileMessage('Profile picture removed.')
+    setProfileMessage('Profile picture removed from your account.')
   }
 
 
@@ -2130,7 +2245,7 @@ Add definitions, examples, explanations and important points."
                     <input id="mindmate-profile-name" className="settings-input" value={profileName} maxLength={60} onChange={event => setProfileName(event.target.value)} />
                     <div className="settings-inline-actions"><button className="primary-button" onClick={saveProfileName} disabled={profileSaving}>{profileSaving ? 'Saving…' : 'Save name'}</button><label className="secondary-button settings-upload-button">Upload picture<input type="file" accept="image/*" onChange={handleProfilePhoto} /></label>{profilePhoto && <button className="text-action" onClick={removeProfilePhoto}>Remove picture</button>}</div>
                     <p className="settings-muted">Account email: {session?.user?.email || 'Not available'}</p>
-                    <p className="settings-muted">Profile pictures are saved in this browser only; they do not sync to other devices yet.</p>
+                    <p className="settings-muted">Your profile picture is saved securely to your account and syncs across devices.</p>
                     {profileMessage && <p className="settings-feedback" role="status">{profileMessage}</p>}
                   </div>
                 </div>
